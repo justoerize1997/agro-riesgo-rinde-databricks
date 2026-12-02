@@ -90,7 +90,8 @@ flowchart LR
 │   ├── 02_silver_agro.py        # Limpieza, tipado, conformidad de departamentos, calidad de datos
 │   ├── 03_gold_agro.py          # Fenología, ventanas climáticas, panel de rinde, features
 │   ├── 04_ml_rinde.py           # Entrenamiento (MLflow), backtest, scoring y tabla de riesgo
-│   └── 05_capa_semantica.py     # Comentarios, tags y metric views
+│   ├── 05_capa_semantica.py     # Comentarios, tags y metric views
+│   └── 06_scd2_departamento.py  # SCD tipo 2: historial de departamentos
 ├── scripts/
 │   └── descargar_local.py       # Descarga Georef + NASA POWER en la PC y arma el ZIP
 ├── sql/
@@ -254,7 +255,33 @@ Dos **Jobs** de Databricks, con tareas encadenadas por dependencia:
 
 ## 11. SCD tipo 2
 
-> ⚠️ **Pendiente de implementar.** Completar esta sección con la tabla, el ejemplo de cambio y la consulta de evidencia.
+Notebook `06_scd2_departamento`. La tabla `silver.dim_departamento_scd2` guarda el **historial de los departamentos** a partir de los snapshots de Georef. `dim_departamento` sigue siendo SCD tipo 1, con solo la versión actual, para los joins del pipeline.
+
+| Columna | Rol |
+|---|---|
+| `departamento_sk` | Clave sustituta (`GENERATED ALWAYS AS IDENTITY`): identifica cada versión |
+| `departamento_id` | Clave natural (código INDEC) |
+| `departamento_nombre`, `provincia_*`, `lat`, `lon` | Atributos con historial |
+| `hash_atributos` | SHA-256 de los atributos: si cambia, hay versión nueva |
+| `fecha_inicio` / `fecha_fin` | Período de validez (`9999-12-31` = abierta) |
+| `es_vigente` | `true` solo en la versión actual |
+
+**Cómo funciona:**
+- Cada snapshot pendiente se aplica en orden con **un solo MERGE**. Si el hash cambió, se cierra la versión vigente (`fecha_fin` = día anterior al snapshot, `es_vigente = false`) y se inserta la nueva.
+- Los departamentos que desaparecen del snapshot se cierran, salvo que el snapshot venga incompleto (protección: menos del 90 % de los vigentes).
+- `silver.scd2_control` registra los snapshots aplicados, así el proceso es idempotente.
+
+**Demostración:** con `modo = demo`, el notebook agrega a Bronze un snapshot posterior, marcado como `_source_file = 'demo_scd2'`, donde un departamento cambia de nombre. Resultado: ese departamento queda con **dos versiones**, la anterior cerrada y la nueva vigente.
+
+```sql
+SELECT departamento_sk, departamento_id, departamento_nombre, fecha_inicio, fecha_fin, es_vigente
+FROM agro.silver.dim_departamento_scd2
+WHERE departamento_id IN (SELECT departamento_id FROM agro.silver.dim_departamento_scd2
+                          GROUP BY departamento_id HAVING count(*) > 1)
+ORDER BY departamento_id, fecha_inicio;
+```
+
+**Consulta "como era en una fecha":** `WHERE DATE'2026-11-28' BETWEEN fecha_inicio AND fecha_fin`.
 
 ---
 
